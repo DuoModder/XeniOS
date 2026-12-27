@@ -67,7 +67,8 @@ void XeniosSteamControllerSDLStopped(void);
 // Launcher menu navigation (library, sheets) when no game is running.
 // Fills an X_INPUT_STATE-style snapshot of the first connected Steam pad.
 // Returns false when no Steam pad is connected.
-bool XeniosSteamControllerReadMenuState(uint16_t* buttons, uint8_t* left_trigger,
+bool XeniosSteamControllerReadMenuState(uint16_t* buttons,
+                                        uint8_t* left_trigger,
                                         uint8_t* right_trigger,
                                         int16_t* thumb_lx, int16_t* thumb_ly,
                                         int16_t* thumb_rx, int16_t* thumb_ry);

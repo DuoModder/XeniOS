@@ -119,12 +119,11 @@ bool AttachLocked(int slot) {
   desc.nbuttons = kVirtualButtonCount;
   desc.naxes = kVirtualAxisCount;
   desc.button_mask = (1u << kVirtualButtonCount) - 1u;
-  desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_LEFTX) |
-                   (1u << SDL_GAMEPAD_AXIS_LEFTY) |
-                   (1u << SDL_GAMEPAD_AXIS_RIGHTX) |
-                   (1u << SDL_GAMEPAD_AXIS_RIGHTY) |
-                   (1u << SDL_GAMEPAD_AXIS_LEFT_TRIGGER) |
-                   (1u << SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+  desc.axis_mask =
+      (1u << SDL_GAMEPAD_AXIS_LEFTX) | (1u << SDL_GAMEPAD_AXIS_LEFTY) |
+      (1u << SDL_GAMEPAD_AXIS_RIGHTX) | (1u << SDL_GAMEPAD_AXIS_RIGHTY) |
+      (1u << SDL_GAMEPAD_AXIS_LEFT_TRIGGER) |
+      (1u << SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
   desc.name = "Steam Controller";
   SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
   if (!id) {
@@ -295,17 +294,29 @@ bool XeniosSteamControllerReadMenuState(uint16_t* buttons,
   set(XENIOS_STEAM_BUTTON_LEFT_STICK, X_INPUT_GAMEPAD_LEFT_THUMB);
   set(XENIOS_STEAM_BUTTON_RIGHT_STICK, X_INPUT_GAMEPAD_RIGHT_THUMB);
   set(XENIOS_STEAM_BUTTON_GUIDE, X_INPUT_GAMEPAD_GUIDE);
-  if (buttons) *buttons = b;
-  if (left_trigger)
+  if (buttons) {
+    *buttons = b;
+  }
+  if (left_trigger) {
     *left_trigger = static_cast<uint8_t>(
         std::lround(std::clamp(pad->left_trigger, 0.0f, 1.0f) * 255.0f));
-  if (right_trigger)
+  }
+  if (right_trigger) {
     *right_trigger = static_cast<uint8_t>(
         std::lround(std::clamp(pad->right_trigger, 0.0f, 1.0f) * 255.0f));
-  if (thumb_lx) *thumb_lx = StickAxis(pad->left_x);
-  if (thumb_ly) *thumb_ly = StickAxis(pad->left_y);
-  if (thumb_rx) *thumb_rx = StickAxis(pad->right_x);
-  if (thumb_ry) *thumb_ry = StickAxis(pad->right_y);
+  }
+  if (thumb_lx) {
+    *thumb_lx = StickAxis(pad->left_x);
+  }
+  if (thumb_ly) {
+    *thumb_ly = StickAxis(pad->left_y);
+  }
+  if (thumb_rx) {
+    *thumb_rx = StickAxis(pad->right_x);
+  }
+  if (thumb_ry) {
+    *thumb_ry = StickAxis(pad->right_y);
+  }
   return true;
 }
 
