@@ -249,6 +249,8 @@
     <string>_remotepairing._tcp</string>
     <string>_remotepairing-pairable-host._tcp</string>
   </array>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>XeniOS uses Bluetooth to connect a 2026 Steam Controller as a game controller.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>System Link uses your local network to play with other devices running XeniOS or Xenia, and with an XLink Kai engine on your network. XeniOS also uses it to pair with this device and reach its debug service when it turns on JIT.</string>
   <key>NSMicrophoneUsageDescription</key>

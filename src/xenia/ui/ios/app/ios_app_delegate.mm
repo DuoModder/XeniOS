@@ -26,6 +26,9 @@
 #import "xenia/ui/ios/shared/ios_background_refresh.h"
 #include "xenia/ui/metal/metal_frame_shaders.h"
 #include "xenia/ui/windowed_app.h"
+#if defined(XENIOS_STEAM_CONTROLLER)
+#include "xenia/hid/steam/xenios_steam_controller.h"
+#endif
 
 #import "xenia/ui/ios/app/ios_lifecycle_observer.h"
 #import "xenia/ui/ios/app/ios_main_menu.h"
@@ -168,6 +171,10 @@ void HandleMacQuitSignals() {
   int argc = static_cast<int>(argv.size());
   char** argv_ptr = argv.data();
   cvar::ParseLaunchArguments(argc, argv_ptr, "[Path to .iso/.xex]", {"target"});
+#if defined(XENIOS_STEAM_CONTROLLER)
+  // 2026 Steam Controller over Bluetooth LE (SteamControllerKit).
+  XeniosSteamControllerStart();
+#endif
   if (xe_host_is_mac()) {
     HandleMacQuitSignals();
     // The quit Apple event (the Dock, logging out, scripts) quits the same way. AppKit sets its own

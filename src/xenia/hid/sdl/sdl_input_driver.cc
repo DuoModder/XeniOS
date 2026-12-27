@@ -32,6 +32,10 @@
 
 #include "embedded_bundle_gamecontrollerdb.h"
 
+#if defined(XENIOS_STEAM_CONTROLLER)
+#include "xenia/hid/steam/xenios_steam_controller.h"
+#endif
+
 #if XE_PLATFORM_IOS
 #include <dispatch/dispatch.h>
 #include <pthread.h>
@@ -256,6 +260,9 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
 
   while (!sdl_thread_should_exit_.load(std::memory_order_acquire)) {
     SDL_PumpEvents();
+#if defined(XENIOS_STEAM_CONTROLLER)
+    XeniosSteamControllerPumpSDL();
+#endif
     xe::threading::Sleep(std::chrono::milliseconds(8));
   }
 
@@ -272,6 +279,9 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
   SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 #endif  // XE_PLATFORM_IOS
   sdl_gamepad_initialized_ = false;
+#if defined(XENIOS_STEAM_CONTROLLER)
+  XeniosSteamControllerSDLStopped();
+#endif
   SDL_QuitSubSystem(SDL_INIT_EVENTS);
   sdl_events_initialized_ = false;
 }
