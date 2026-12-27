@@ -359,6 +359,8 @@ if(XE_IOS_SDK STREQUAL "iphoneos")
     VERBATIM)
   add_custom_target(xenios-steam-controller DEPENDS "${_xe_steam_lib}")
   add_dependencies(xenia-app xenios-steam-controller)
+  # POST_BUILD/link runs only when the app links: relink when the Swift library changes.
+  set_property(TARGET xenia-app APPEND PROPERTY LINK_DEPENDS "${_xe_steam_lib}")
 
   add_library(xenia-hid-steam STATIC "${_xe_steam_dir}/xenios_steam_controller.cc")
   target_link_libraries(xenia-hid-steam PUBLIC xenia-base SDL3)

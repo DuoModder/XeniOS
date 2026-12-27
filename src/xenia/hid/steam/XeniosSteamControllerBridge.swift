@@ -40,6 +40,15 @@ private final class XeniosSteamBridge: SteamGamepadBridge {
     func setTriggers(left: Float, right: Float, slot: Int) {
         XeniosSteamControllerSetTriggers(Int32(slot), left, right)
     }
+
+    func sendFullState(_ state: SteamGamepadState, slot: Int) {
+        for button in SteamGamepadButton.allCases {
+            setButton(button, pressed: state.pressed.contains(button), slot: slot)
+        }
+        setLeftStick(x: state.leftStick.x, y: state.leftStick.y, slot: slot)
+        setRightStick(x: state.rightStick.x, y: state.rightStick.y, slot: slot)
+        setTriggers(left: state.leftTrigger, right: state.rightTrigger, slot: slot)
+    }
 }
 
 private var xeniosSteamCenter: SteamControllerCenter?
@@ -62,6 +71,12 @@ public func XeniosSteamControllerStart() {
                 mask |= Int32(1 << controller.sdlSlot)
             }
             XeniosSteamControllerSetConnectedMask(mask)
+            // Slots are renumbered when a pad disconnects, and the kit releases
+            // the departed pad's old slot. Re-send every remaining pad's full
+            // state so held buttons and axes follow it to its new slot.
+            for controller in controllers where controller.sdlSlot >= 0 && controller.sdlSlot < 4 {
+                bridge.sendFullState(controller.state, slot: controller.sdlSlot)
+            }
         }
         xeniosSteamCenter = center
         xeniosSteamBridge = bridge

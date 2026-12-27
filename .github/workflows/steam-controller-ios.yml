@@ -175,7 +175,7 @@ jobs:
           rm -rf scratch/check && mkdir -p scratch/check
           unzip -q scratch/artifacts/xenios_ios_iphone_ipad.ipa -d scratch/check
           plutil -extract NSBluetoothAlwaysUsageDescription raw scratch/check/Payload/*.app/Info.plist
-          nm -arch arm64 scratch/check/Payload/*.app/XeniOS | grep -c XeniosSteamController || true
+          nm -arch arm64 scratch/check/Payload/*.app/XeniOS | grep -q _XeniosSteamControllerStart || { echo "::error::Steam Controller bridge is not linked into XeniOS"; exit 1; }
 
       - name: Compiler cache hits
         if: always()

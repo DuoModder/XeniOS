@@ -56,9 +56,12 @@ int16_t StickAxis(float v) {
   return static_cast<int16_t>(std::lround(v * 32767.0f));
 }
 
+// SDL virtual gamepad trigger axes rest at SDL_JOYSTICK_AXIS_MIN (-32768) and
+// the virtual mapping rescales -32768..32767 to the gamepad's 0..32767, so
+// map 0..1 onto the full raw axis range.
 int16_t TriggerAxis(float v) {
   v = std::clamp(v, 0.0f, 1.0f);
-  return static_cast<int16_t>(std::lround(v * 32767.0f));
+  return static_cast<int16_t>(std::lround(v * 65535.0f - 32768.0f));
 }
 
 int VirtualButtonFor(int steam_button) {
