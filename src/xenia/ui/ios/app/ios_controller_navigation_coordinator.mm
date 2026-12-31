@@ -17,6 +17,9 @@
 
 #import "xenia/ui/ios/app/ios_main_view_controller_private.h"
 #import "xenia/ui/ios/app/windowed_app_context_ios.h"
+#if defined(XENIOS_STEAM_CONTROLLER)
+#include "xenia/hid/steam/xenios_steam_controller.h"
+#endif
 #import "xenia/ui/ios/launcher/ios_library_inspector_view.h"
 #import "xenia/ui/ios/settings/ios_log_view_controller.h"
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
@@ -1518,6 +1521,26 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     out_state->gamepad.thumb_ry = ToThumbAxis(gamepad.rightThumbstick.yAxis.value);
     return YES;
   }
+#if defined(XENIOS_STEAM_CONTROLLER)
+  // No GameController pad: use a 2026 Steam Controller, which iOS doesn't
+  // expose as a GCController.
+  uint16_t steam_buttons = 0;
+  uint8_t steam_lt = 0, steam_rt = 0;
+  int16_t steam_lx = 0, steam_ly = 0, steam_rx = 0, steam_ry = 0;
+  if (XeniosSteamControllerReadMenuState(&steam_buttons, &steam_lt, &steam_rt,
+                                        &steam_lx, &steam_ly, &steam_rx,
+                                        &steam_ry)) {
+    out_state->gamepad.buttons = steam_buttons;
+    out_state->gamepad.left_trigger = steam_lt;
+    out_state->gamepad.right_trigger = steam_rt;
+    out_state->gamepad.thumb_lx = steam_lx;
+    out_state->gamepad.thumb_ly = steam_ly;
+    out_state->gamepad.thumb_rx = steam_rx;
+    out_state->gamepad.thumb_ry = steam_ry;
+    out_state->packet_number = ++_nativeControllerPacketNumber;
+    return YES;
+  }
+#endif
   return NO;
 }
 

@@ -329,3 +329,54 @@ else()
     VERBATIM)
 endif()
 xe_target_defaults(xenia-app)
+
+# 2026 Steam Controller (Bluetooth LE, 28DE:1303) on iPhone/iPad.
+# SteamControllerKit (Swift, MIT) is compiled with swiftc into a static library
+# and linked into the app together with the C bridge in src/xenia/hid/steam.
+# Mac Catalyst builds are left unchanged.
+if(XE_IOS_SDK STREQUAL "iphoneos")
+  set(_xe_steam_dir "${PROJECT_SOURCE_DIR}/src/xenia/hid/steam")
+  file(GLOB _xe_steam_swift CONFIGURE_DEPENDS
+       "${_xe_steam_dir}/SteamControllerKit/*.swift"
+       "${_xe_steam_dir}/*.swift")
+  execute_process(COMMAND xcrun --sdk iphoneos --show-sdk-path
+    OUTPUT_VARIABLE _xe_steam_sdk OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+  set(_xe_steam_lib "${CMAKE_CURRENT_BINARY_DIR}/libxenios_steam_controller.a")
+  add_custom_command(
+    OUTPUT "${_xe_steam_lib}"
+    COMMAND xcrun --sdk iphoneos swiftc
+            -target arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET} -sdk "${_xe_steam_sdk}"
+            -swift-version 5 -parse-as-library -O
+            -module-name XeniosSteamController
+            -import-objc-header "${_xe_steam_dir}/xenios_steam_controller.h"
+            -emit-library -static
+            ${_xe_steam_swift}
+            -o "${_xe_steam_lib}"
+    DEPENDS ${_xe_steam_swift} "${_xe_steam_dir}/xenios_steam_controller.h"
+    COMMENT "Building SteamControllerKit for iOS"
+    COMMAND_EXPAND_LISTS
+    VERBATIM)
+  add_custom_target(xenios-steam-controller DEPENDS "${_xe_steam_lib}")
+  add_dependencies(xenia-app xenios-steam-controller)
+  # POST_BUILD/link runs only when the app links: relink when the Swift library changes.
+  set_property(TARGET xenia-app APPEND PROPERTY LINK_DEPENDS "${_xe_steam_lib}")
+
+  add_library(xenia-hid-steam STATIC "${_xe_steam_dir}/xenios_steam_controller.cc")
+  target_link_libraries(xenia-hid-steam PUBLIC xenia-base SDL3)
+  xe_target_defaults(xenia-hid-steam)
+
+  foreach(_xe_steam_target xenia-app xenia-hid-sdl xenia-ui-ios xenia-hid-steam)
+    target_compile_definitions(${_xe_steam_target} PRIVATE XENIOS_STEAM_CONTROLLER=1)
+  endforeach()
+
+  target_link_libraries(xenia-app PRIVATE
+    xenia-hid-steam
+    "${_xe_steam_lib}"
+    "-framework CoreBluetooth"
+    "-framework GameController")
+  # Swift runtime: part of iOS, found in the SDK and on the device.
+  target_link_options(xenia-app PRIVATE
+    "-L${_xe_steam_sdk}/usr/lib/swift"
+    "-Wl,-rpath,/usr/lib/swift")
+endif()
