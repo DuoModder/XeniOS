@@ -664,7 +664,36 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
   if (BisectSkipsInstruction()) {
     return;
   }
-  UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
+  // With subgroup votes, a predicated fetch taking gradients from the
+  // coordinates runs for the whole subgroup if any lane passes, so the
+  // gradients come from the whole quad, and only the passing lanes store the
+  // result.
+  bool whole_quad_fetch =
+      instr.is_predicated && is_pixel_shader() && UsesSubgroupVotes() &&
+      (instr.opcode == ucode::FetchOpcode::kGetTextureGradients ||
+       ((instr.opcode == ucode::FetchOpcode::kTextureFetch ||
+         instr.opcode == ucode::FetchOpcode::kGetTextureComputedLod ||
+         instr.opcode == ucode::FetchOpcode::kGetTextureBorderColorFrac) &&
+        TextureFetchUsesComputedLod(instr)));
+  UpdateInstructionPredication(
+      instr.is_predicated, instr.predicate_condition,
+      whole_quad_fetch ? PredicateVote::kAny : PredicateVote::kPerLane);
+  auto store_result = [&](spv::Id value) {
+    if (!whole_quad_fetch) {
+      StoreResult(instr.result, value);
+      return;
+    }
+    spv::Id predicate =
+        builder_->createLoad(var_main_predicate_, spv::NoPrecision);
+    if (!instr.predicate_condition) {
+      predicate =
+          builder_->createUnaryOp(spv::OpLogicalNot, type_bool_, predicate);
+    }
+    SpirvBuilder::IfBuilder predicate_if(
+        predicate, spv::SelectionControlMaskNone, *builder_);
+    StoreResult(instr.result, value);
+    predicate_if.makeEndIf();
+  };
 
   EnsureBuildPointAvailable();
 
@@ -733,8 +762,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     // Nothing to fetch, only constant 0/1 writes - simplify the rest of the
     // function so it doesn't have to handle this case.
     if (used_result_components) {
-      StoreResult(instr.result,
-                  const_float_vectors_0_[used_result_component_count - 1]);
+      store_result(const_float_vectors_0_[used_result_component_count - 1]);
     }
     return;
   }
@@ -799,8 +827,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           "getCompTexLOD used with explicit LOD or gradients - contradicts "
           "MSDN",
           false);
-      StoreResult(instr.result,
-                  const_float_vectors_0_[used_result_component_count - 1]);
+      store_result(const_float_vectors_0_[used_result_component_count - 1]);
       return;
     }
 
@@ -877,8 +904,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
       }
       if (!bindings_set_up) {
         // Too many image or sampler bindings used.
-        StoreResult(instr.result,
-                    const_float_vectors_0_[used_result_component_count - 1]);
+        store_result(const_float_vectors_0_[used_result_component_count - 1]);
         return;
       }
       sampler = builder_->createLoad(sampler_bindings_[sampler_index].variable,
@@ -2695,11 +2721,27 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           }
           texture_parameters.coords =
               builder_->createCompositeConstruct(type_float3_, id_vector_temp_);
+          spv::Id level_independent = spv::NoResult;
+          if (use_computed_lod && !use_lod_bias &&
+              texture_decode_word != spv::NoResult &&
+              instr.attributes.mag_filter == instr.attributes.min_filter &&
+              instr.attributes.mip_filter ==
+                  xenos::TextureFilter::kUseFetchConst &&
+              instr.attributes.aniso_filter ==
+                  xenos::AnisoFilter::kUseFetchConst) {
+            level_independent = builder_->createBinOp(
+                spv::OpINotEqual, type_bool_,
+                builder_->createBinOp(
+                    spv::OpBitwiseAnd, type_uint_, texture_decode_word,
+                    builder_->makeUintConstant(UINT32_C(1) << 14)),
+                const_uint_0_);
+          }
           SampleTexture(texture_parameters, image_operands_mask,
                         image_2d_array_or_cube_unsigned,
                         image_2d_array_or_cube_signed, sampler, is_any_unsigned,
                         is_any_signed, sample_result_unsigned,
-                        sample_result_signed);
+                        sample_result_signed, spv::NoResult, spv::NoResult,
+                        spv::NoResult, level_independent);
         }
 
         // Swizzle the result components manually if needed, to `result`.
@@ -3252,7 +3294,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     xe::bit_scan_forward(used_result_components, &result_component_index);
     result_vector = result[result_component_index];
   }
-  StoreResult(instr.result, result_vector);
+  store_result(result_vector);
   BisectSnapshotAfterInstruction();
 }
 
@@ -3430,7 +3472,8 @@ void SpirvShaderTranslator::SampleTexture(
     spv::Id image_signed, spv::Id sampler, spv::Id is_any_unsigned,
     spv::Id is_any_signed, spv::Id& result_unsigned_out,
     spv::Id& result_signed_out, spv::Id lerp_factor,
-    spv::Id lerp_first_unsigned, spv::Id lerp_first_signed) {
+    spv::Id lerp_first_unsigned, spv::Id lerp_first_signed,
+    spv::Id level_independent) {
   const spv::Id original_coordinates = texture_parameters.coords;
   if (!texture_parameters.lod && !texture_parameters.gradX) {
     texture_parameters.coords =
@@ -3444,13 +3487,50 @@ void SpirvShaderTranslator::SampleTexture(
     {
       spv::Id image = i ? image_signed : image_unsigned;
       // OpSampledImage must be in the same block as where its result is used.
-      texture_parameters.sampler = builder_->createBinOp(
-          spv::OpSampledImage,
-          builder_->makeSampledImageType(builder_->getTypeId(image)), image,
-          sampler);
-      sign_result = builder_->createTextureCall(
-          spv::NoPrecision, type_float4_, false, false, false, false, false,
-          texture_parameters, image_operands_mask);
+      auto sampled_image = [&]() {
+        return builder_->createBinOp(
+            spv::OpSampledImage,
+            builder_->makeSampledImageType(builder_->getTypeId(image)), image,
+            sampler);
+      };
+      auto sample = [&](const spv::Builder::TextureParameters& parameters,
+                        spv::ImageOperandsMask mask) {
+        return builder_->createTextureCall(spv::NoPrecision, type_float4_,
+                                           false, false, false, false, false,
+                                           parameters, mask);
+      };
+      if (level_independent != spv::NoResult) {
+        // Measured on Apple GPUs: faster than a sample with gradients.
+        SpirvBuilder::IfBuilder if_level_independent(
+            level_independent, spv::SelectionControlDontFlattenMask, *builder_);
+        spv::Builder::TextureParameters level_parameters = {};
+        // Without gradients, only this ties the coordinates to the primitive.
+        // The array layer or cube face stays as it is.
+        uint_vector_temp_.assign({0, 1});
+        spv::Id coordinates =
+            AnchorFragmentDerivativeInput(builder_->createRvalueSwizzle(
+                spv::NoPrecision, type_float2_, texture_parameters.coords,
+                uint_vector_temp_));
+        id_vector_temp_.assign(
+            {coordinates, builder_->createCompositeExtract(
+                              texture_parameters.coords, type_float_, 2)});
+        level_parameters.coords =
+            builder_->createCompositeConstruct(type_float3_, id_vector_temp_);
+        level_parameters.lod = const_float_0_;
+        level_parameters.sampler = sampled_image();
+        spv::Id level_result =
+            sample(level_parameters, spv::ImageOperandsLodMask);
+        if_level_independent.makeBeginElse();
+        texture_parameters.sampler = sampled_image();
+        spv::Id gradient_result =
+            sample(texture_parameters, image_operands_mask);
+        if_level_independent.makeEndIf();
+        sign_result =
+            if_level_independent.createMergePhi(level_result, gradient_result);
+      } else {
+        texture_parameters.sampler = sampled_image();
+        sign_result = sample(texture_parameters, image_operands_mask);
+      }
       if (lerp_factor != spv::NoResult) {
         spv::Id lerp_first = i ? lerp_first_signed : lerp_first_unsigned;
         if (lerp_first != spv::NoResult) {

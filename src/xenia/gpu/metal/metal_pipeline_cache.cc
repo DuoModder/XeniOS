@@ -566,7 +566,9 @@ void MetalPipelineCache::UpdateDrawExactness(
   draw_exact_key_flags_ = 0;
   const SpirvShaderTranslator::DrawExactAnalysis& analysis =
       GetArithmetic(vertex_shader).draw_exact;
-  if (!analysis.flag_count) {
+  // Once the shader has lost its last flag, only estimates can still vary.
+  if (!analysis.flag_count ||
+      (!analysis.estimate_count && vertex_shader.proven_draw_flags().empty())) {
     std::memset(draw_exact_estimates_, 0, sizeof(draw_exact_estimates_));
     return;
   }
@@ -591,7 +593,7 @@ void MetalPipelineCache::UpdateDrawExactness(
       vertex_index_bound = base + 65535.0;
     }
   }
-  const uint32_t flags = SpirvShaderTranslator::EvaluateDrawExactness(
+  const uint32_t flags = vertex_shader.proven_draw_flags().Evaluate(
       analysis, &regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X],
       vertex_index_bound, draw_exact_estimates_);
   // What this draw proves depends on the values of its constants. A pipeline
@@ -907,6 +909,7 @@ bool MetalPipelineCache::InitializeShaderTranslation() {
   spirv_features.centroid_from_raster_coverage =
       command_processor_.device_->supportsShaderBarycentricCoordinates();
   spirv_features.xenos_sample_positions = true;
+  spirv_features.fragment_subgroup_any = true;
   // Metal fast-math doesn't guarantee IEEE NaN/Inf preservation.
   spirv_features.signed_zero_inf_nan_preserve_float32 = false;
   // Metal fast-math flushes denorms.
@@ -1544,8 +1547,9 @@ bool MetalPipelineCache::UpdateDescriptionConstants(
         set(description.texture_scale_bits[pixel][binding.fetch_constant],
             decode.integer_scale_bits);
         set(description.texture_decode_bits[pixel][binding.fetch_constant],
-            decode.swizzled_signs | (uint32_t(decode.fetch.exp_adjust) & 0x3F)
-                                        << 8);
+            decode.swizzled_signs |
+                (uint32_t(decode.fetch.exp_adjust) & 0x3F) << 8 |
+                (decode.level_independent ? kDecodeLevelIndependent : 0));
       }
       set(to[0], GetNonFiniteTextures(shader, regs));
     }
@@ -1662,16 +1666,26 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
     }
   }
   if (pixel_translation) {
-    // The pipeline for this draw's finite multiply state isn't built. If the
-    // general variant of the same pair is (a set bit only takes a proof away,
-    // so it's right for every draw), draw with it and build the exact one
-    // behind the draws instead of waiting or using the placeholder.
+    // The pipeline for this draw's finite multiply state and textures isn't
+    // built. If one that expects less of them is (a set finite multiply bit
+    // only takes a proof away and no texture has to be level independent, so
+    // it's right for every draw), draw with it and build the exact one behind
+    // the draws instead of waiting or using the placeholder.
     PipelineCompileRequest general_request = request;
-    SetGeneralFiniteMultiplyState(general_request);
-    if (MTL::RenderPipelineState* general =
-            FindBuiltPipelineState(general_request.description.GetHash())) {
-      AcquirePipelineState(request, PipelineUse::kBackground, nullptr);
-      return general;
+    for (auto& bits : general_request.description.texture_decode_bits) {
+      for (uint32_t& texture_bits : bits) {
+        texture_bits &= ~kDecodeLevelIndependent;
+      }
+    }
+    for (bool any_multiply : {false, true}) {
+      if (any_multiply) {
+        SetGeneralFiniteMultiplyState(general_request);
+      }
+      if (MTL::RenderPipelineState* general =
+              FindBuiltPipelineState(general_request.description.GetHash())) {
+        AcquirePipelineState(request, PipelineUse::kBackground, nullptr);
+        return general;
+      }
     }
   }
   // A pipeline with no pixel shader is quick to link and is what a placeholder

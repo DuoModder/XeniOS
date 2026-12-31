@@ -20,6 +20,7 @@
 
 #include "xenia/base/arena.h"
 #include "xenia/base/vec128.h"
+#include "xenia/cpu/backend/a64/a64_function.h"
 #include "xenia/cpu/backend/a64/a64_loop_promotion.h"
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/backend/code_cache_base.h"
@@ -66,6 +67,7 @@ struct TailEmitter {
   Xbyak_aarch64::Label label;
   uint32_t alignment;
   TailEmitCallback func;
+  const PromotedLoop* loop;  // The one it is part of, if any.
 };
 
 class A64Emitter : public Xbyak_aarch64::CodeGenerator {
@@ -86,10 +88,11 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // Scratch: x0-x18 (caller-saved), v0-v3
   // Available GPRs for register allocator: x22-x28
   static constexpr int GPR_COUNT = 7;
-  // Loop promotion may also keep slots in x4-x6 and x10-x15, caller-saved
-  // registers that no sequence of an opcode a promoted loop can hold uses. A
-  // call on such a loop's rare paths stores and reloads them (CallNativeSafe).
-  static constexpr int PROMOTION_GPR_COUNT = GPR_COUNT + 9;
+  // Loop promotion may also keep slots in x4-x6, x10-x12, x14 and x15,
+  // caller-saved registers that no sequence of an opcode a promoted loop can
+  // hold uses. A call on such a loop's rare paths stores and reloads them
+  // (CallNativeSafe).
+  static constexpr int PROMOTION_GPR_COUNT = GPR_COUNT + 8;
   // Available VEC regs: v4-v15, v16-v31
   static constexpr int VEC_COUNT = 28;
   static constexpr size_t kStashOffset = 32;
@@ -121,10 +124,30 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
     r = Xbyak_aarch64::VReg(MapReg(v, vec_reg_map_, VEC_COUNT, "vec"));
   }
 
+  // The N:immr:imms bits of `imm` as an AArch64 logical immediate (AND/ORR/EOR
+  // immediate forms) for the given register size (32 or 64), or -1. A logical
+  // immediate is a power-of-two-sized element (2..64 bits) containing a single
+  // circular run of ones, replicated to fill the register. All-zeros and
+  // all-ones are not encodable.
+  static int EncodeLogicalImm(uint64_t imm, unsigned reg_size);
+
+  // Those of xbyak_aarch64 allocate memory for each element size they try.
+  using CodeGenerator::and_;
+  void and_(const Xbyak_aarch64::XReg& rd, const Xbyak_aarch64::XReg& rn,
+            uint64_t imm);
+  template <typename Rd, typename Rn>
+  void mov(const Rd& rd, const Rn& rn) {
+    CodeGenerator::mov(rd, rn);
+  }
+  void mov(const Xbyak_aarch64::XReg& rd, uint64_t imm);
+
   Xbyak_aarch64::Label& epilog_label() { return *epilog_label_; }
 
   FunctionDebugInfo* debug_info() const { return debug_info_; }
   size_t stack_size() const { return stack_size_; }
+  std::vector<HeldRegisters> TakeHeldRegisters() {
+    return std::move(held_registers_);
+  }
 
   void MarkSourceOffset(const hir::Instr* i);
 
@@ -447,12 +470,15 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
     return X0HoldsConstant(reader, call_return_address_);
   }
 
-  // Where the host maps coarser than 4 KB, w7 holds 0xE0000000 for the
-  // physical remap wherever guest code runs: the prolog loads it, and so does
-  // the return from every call that can reach host code, right at the return
-  // address, where a longjmp back into the frame lands too. Nothing else in
-  // the backend uses w7.
-  void ReloadPhysicalRemapBound();
+  // Two registers hold the same thing wherever guest code runs. The thunks load
+  // them on the way in from host code, and nothing else in the backend uses
+  // them:
+  //   w7   0xE0000000 for the physical remap and the results of compares
+  //   w13  the stackpoint depth, which the thunks store for host code
+  // Adds 0x1000 to the guest address in w0 when it is 0xE0000000 or above.
+  // Few are, so the addition is a branch away: an access after a select would
+  // wait for the comparison. Clobbers NZCV, and w17 in very large functions.
+  void EmitPhysicalRemapW0();
 
   // Whether this function translates guest addresses through the context's
   // tables rather than the membase. Decided when the function is emitted.
@@ -487,6 +513,7 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   bool FlushV128ConstPool(bool branch_over);
   // Plant an island, only safe where a branch and data cannot split a sequence.
   bool MaybeFlushV128ConstPool();
+  void EmitPhysicalRemapTails();
 
  protected:
   Processor* processor_ = nullptr;
@@ -531,6 +558,8 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
 
   // A deque, so adding a tail doesn't move the labels already handed out
   std::deque<TailEmitter> tail_code_;
+  // Code offsets of the branches EmitPhysicalRemapW0 left to be written.
+  std::vector<size_t> physical_remap_branches_;
   std::vector<Xbyak_aarch64::Label*> label_cache_;
 
   // v128 constants needing a literal, with labels owned by label_cache_.
@@ -546,11 +575,14 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // emitted.
   LoopPromotionPlan loop_plan_;
   const PromotedLoop* active_loop_ = nullptr;
+  std::vector<HeldRegisters> held_registers_;
   // Where the active loop's entry lands, past the head's preempt check.
   Xbyak_aarch64::Label* loop_entry_ = nullptr;
   // The register moves a promoted slot's load or store becomes; false for any
   // other instruction.
   bool EmitPromotedAccess(const hir::Instr* instr);
+  // Notes that the code from begin to here holds the loop's registers.
+  void NoteHeldRegisters(const PromotedLoop& loop, size_t begin);
 
   // Byte offsets at which labels were bound (keyed by xbyak label id).
   // Used to emit short-form backward branches when the distance is known

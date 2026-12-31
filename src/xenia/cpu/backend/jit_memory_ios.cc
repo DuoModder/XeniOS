@@ -40,8 +40,7 @@ namespace {
 // address and prepares the low-memory alias instead, zeroing the heap pages
 // there. Below 8 GB the address survives.
 constexpr uintptr_t kExecuteRegionLimit = uintptr_t(1) << 33;
-// The code region's size on iOS: CodeCacheBase::kGeneratedCodeSize, page
-// rounded (code_cache_base.h asserts that it fits).
+// Holds the code region, or the interpreter's table, which is larger.
 constexpr size_t kExecuteRegionReserveSize =
     IOSJitMemory::kExecuteRegionReserveSize;
 
@@ -74,6 +73,8 @@ uint8_t* execute_region_reservation =
 #else
     MapBelowExecuteRegionLimit(kExecuteRegionReserveSize, PROT_NONE);
 #endif
+// While the interpreter uses it (see BorrowHeldRegion).
+uint8_t* execute_region_borrowed = nullptr;
 
 std::atomic<IOSJitMemory::ExternalPrepareHook> external_prepare_hook{nullptr};
 
@@ -658,6 +659,31 @@ bool IOSJitMemory::NeedsToolPreparation() {
 }
 
 bool IOSJitMemory::HasTXM() { return Impl::IOSHasTXM(); }
+
+void* IOSJitMemory::BorrowHeldRegion() {
+  uint8_t* region = execute_region_reservation;
+  if (!region ||
+      mmap(region, kExecuteRegionReserveSize, PROT_READ | PROT_WRITE,
+           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != region) {
+    return nullptr;
+  }
+  execute_region_reservation = nullptr;
+  execute_region_borrowed = region;
+  return region;
+}
+
+bool IOSJitMemory::ReturnHeldRegion(void* region) {
+  if (!region || region != execute_region_borrowed) {
+    return false;
+  }
+  execute_region_borrowed = nullptr;
+  // New pages, which also frees the ones in use.
+  if (mmap(region, kExecuteRegionReserveSize, PROT_NONE,
+           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == region) {
+    execute_region_reservation = static_cast<uint8_t*>(region);
+  }
+  return true;
+}
 
 void IOSJitMemory::SetExternalPrepareHook(ExternalPrepareHook hook) {
   external_prepare_hook.store(hook, std::memory_order_release);

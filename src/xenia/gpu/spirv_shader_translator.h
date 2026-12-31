@@ -586,8 +586,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
   static constexpr uint32_t kFetchStateFiniteMultiplyBinding = 18;
   // The integer scale bits of 4 texture fetch constants each.
   static constexpr uint32_t kFetchStateTextureScaleBinding = 19;
-  // The swizzled signs (bits 0:7) and exponent bias (bits 8:13) of 4 texture
-  // fetch constants each.
+  // The swizzled signs (bits 0:7), exponent bias (bits 8:13) and whether the
+  // level of detail doesn't matter (bit 14) of 4 texture fetch constants each.
   static constexpr uint32_t kFetchStateTextureDecodeBinding = 27;
   // host_render_target_feedback: the RB_BLENDCONTROL (masked with 0x1FFF1FFF)
   // of each color target the pixel shader blends itself, 0x00010001 for the
@@ -733,6 +733,12 @@ class SpirvShaderTranslator : public ShaderTranslator {
     bool fragment_shader_sample_interlock;
 
     bool demote_to_helper_invocation;
+
+    // VK_EXT_shader_subgroup_vote, to decide predicated control flow for the
+    // whole subgroup like the Xenos does for its vector.
+    bool subgroup_vote = false;
+    // The same in pixel shaders only, voting with OpGroupNonUniformAny.
+    bool fragment_subgroup_any = false;
 
     bool fragment_shader_barycentric;
 
@@ -978,6 +984,12 @@ class SpirvShaderTranslator : public ShaderTranslator {
                Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
   }
 
+  // Whether predicated control flow is decided for the whole subgroup.
+  bool UsesSubgroupVotes() const {
+    return features_.subgroup_vote ||
+           (features_.fragment_subgroup_any && is_pixel_shader());
+  }
+
   // The host render target path's fields of the pixel modification. The FSI
   // path keeps the EDRAM ROP's specialization in those same bits, so reading
   // them there is a bug - assert rather than leave it to review.
@@ -1080,11 +1092,19 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // float24 conversion, or the host RT decal bias path.
   void CompleteFragmentShader_DSV_DepthTo24Bit();
 
-  // Updates the current flow control condition (to be called in the beginning
-  // of exec and in jumps), closing the previous conditionals if needed.
-  // However, if the condition is not different, the instruction-level predicate
-  // conditional also won't be closed - this must be checked separately if
-  // needed (for example, in jumps).
+  // Which lanes pass a predicate check.
+  enum class PredicateVote {
+    // Each lane where the predicate matches.
+    kPerLane,
+    // The whole subgroup if the predicate matches in any lane.
+    kAny,
+    // The whole subgroup only if the predicate matches in all lanes.
+    kAll,
+  };
+  // Whether the predicate equals the condition in any or in all lanes of the
+  // subgroup.
+  spv::Id SubgroupVotePredicate(bool condition, bool all);
+
   // Whether the guest control flow is emitted as the program counter switch in
   // the main loop, rather than as structured selections and loops.
   bool UsesMainSwitch() const {
@@ -1107,11 +1127,21 @@ class SpirvShaderTranslator : public ShaderTranslator {
   spv::Id LoadBoolConstant(uint32_t bool_constant_index);
   spv::Id GetVertexFetchEndian(uint32_t vertex_fetch_constant_index);
 
+  // Updates the current flow control condition (to be called in the beginning
+  // of exec and in jumps), closing the previous conditionals if needed.
+  // However, if the condition is not different, the instruction-level predicate
+  // conditional also won't be closed - this must be checked separately if
+  // needed (for example, in jumps).
+  // With subgroup votes, a predicated exec runs if any lane passes, and a
+  // predicated jump is taken only if all lanes pass.
   void UpdateExecConditionals(ParsedExecInstruction::Type type,
-                              uint32_t bool_constant_index, bool condition);
+                              uint32_t bool_constant_index, bool condition,
+                              bool is_jump = false);
   // Opens or reopens the predicate check conditional for the instruction.
   // Should be called before processing a non-control-flow instruction.
-  void UpdateInstructionPredication(bool predicated, bool condition);
+  void UpdateInstructionPredication(
+      bool predicated, bool condition,
+      PredicateVote vote = PredicateVote::kPerLane);
   // Closes the instruction-level predicate conditional if it's open, useful if
   // a control flow instruction needs to do some code which needs to respect the
   // current exec conditional, but can't itself be predicated.
@@ -1298,6 +1328,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // set internally, optionally doing linear interpolation between the an
   // existing value and the new one (the result location may be the same as for
   // the first lerp endpoint, but not across signedness).
+  // level_independent, if set, is a pipeline constant: whether level 0 may be
+  // sampled instead of the computed level.
   void SampleTexture(spv::Builder::TextureParameters& texture_parameters,
                      spv::ImageOperandsMask image_operands_mask,
                      spv::Id image_unsigned, spv::Id image_signed,
@@ -1306,7 +1338,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
                      spv::Id& result_signed_out,
                      spv::Id lerp_factor = spv::NoResult,
                      spv::Id lerp_first_unsigned = spv::NoResult,
-                     spv::Id lerp_first_signed = spv::NoResult);
+                     spv::Id lerp_first_signed = spv::NoResult,
+                     spv::Id level_independent = spv::NoResult);
   // `texture_parameters` need to be set up except for `sampler`, which will be
   // set internally.
   spv::Id QueryTextureLod(spv::Builder::TextureParameters& texture_parameters,
@@ -2012,9 +2045,13 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // When cf_exec_conditional_merge_ is not null, the expected bool constant or
   // predicate value for the current exec conditional.
   bool cf_exec_condition_;
+  // Which lanes pass the exec conditional when it's based on the predicate.
+  PredicateVote cf_exec_predicate_vote_ = PredicateVote::kPerLane;
   // When cf_instruction_predicate_merge_ is not null, the expected predicate
   // value for the current or the last instruction.
   bool cf_instruction_predicate_condition_;
+  // Which lanes pass the instruction-level conditional when it's open.
+  PredicateVote cf_instruction_predicate_vote_ = PredicateVote::kPerLane;
   // Whether there was a `setp` in the current exec before the current
   // instruction, thus instruction-level predicate value can be different than
   // the exec-level predicate value, and can't merge two execs with the same

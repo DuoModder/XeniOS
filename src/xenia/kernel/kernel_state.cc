@@ -125,6 +125,8 @@ void KernelState::UpdateKernelVersion() {
 }
 
 KernelState::~KernelState() {
+  // First, as a sign-in notification can start the online accounts.
+  CancelDelayed();
   // The online accounts' events use the kernel: stop them first.
   xam::LiveSocialShutdown();
   // The headset thread writes guest memory.
@@ -1330,6 +1332,13 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
       listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
                                     0);
     }
+  } else if (listener->mask() == (kXNotifySystem | kXNotifyLive)) {
+    // A later listener for both system and Live messages gets the signed-in
+    // users again (from the Netplay fork): 4E4D07ED and 58410869 can't create
+    // Live sessions, and 4D5307D4 won't open its Live menus, without it. Held
+    // as 55530825 reads its listener once before it can handle a sign-in.
+    listener->HoldNotification(kXNotificationSystemSignInChanged,
+                               SignedInUserMask());
   }
   // Every Live listener hears the connection state, not only the first: the
   // Dashboard makes new listeners for its social pages long after start, and
@@ -1351,14 +1360,6 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
       XELOGI("Live invite: telling the title user {} accepted one", user);
       listener->EnqueueNotification(kXNotificationLiveInviteAccepted, user);
     }
-  }
-
-  // A listener for both system and Live messages gets the signed-in users
-  // again (from the Netplay fork): 4E4D07ED and 58410869 can't create Live
-  // sessions, and 4D5307D4 won't open its Live menus, without it.
-  if (listener->mask() == (kXNotifySystem | kXNotifyLive)) {
-    listener->EnqueueNotification(kXNotificationSystemSignInChanged,
-                                  SignedInUserMask());
   }
 
   if (!has_notified_party_startup_ && listener->mask() & kXNotifyParty) {
@@ -1523,6 +1524,31 @@ void KernelState::CompleteOverlappedDeferredEx(
     }
   });
   dispatch_cond_.notify_all();
+}
+
+void KernelState::RunDelayed(std::chrono::milliseconds delay,
+                             std::function<void()> callback) {
+  std::lock_guard lock(delayed_mutex_);
+  if (delayed_stopped_) {
+    return;
+  }
+  std::erase_if(delayed_, [](const auto& item) { return item.expired(); });
+  delayed_.push_back(xe::threading::QueueTimerOnce(
+      [callback = std::move(callback)](void*) { callback(); }, nullptr,
+      xe::threading::TimerQueueWaitItem::clock::now() + delay));
+}
+
+void KernelState::CancelDelayed() {
+  {
+    std::lock_guard lock(delayed_mutex_);
+    delayed_stopped_ = true;
+  }
+  // Nothing is added any more, and Disarm waits for a running callback.
+  for (const auto& weak_item : delayed_) {
+    if (const auto item = weak_item.lock()) {
+      item->Disarm();
+    }
+  }
 }
 
 bool KernelState::Save(ByteStream* stream) {

@@ -45,6 +45,10 @@ using Xbyak_aarch64::VReg;
 using Xbyak_aarch64::WReg;
 using Xbyak_aarch64::XReg;
 
+// In a64_sequences.cc.
+void EmitCmpConstant(A64Emitter& e, const WReg& src, uint32_t imm);
+void EmitCmpConstant(A64Emitter& e, const XReg& src, uint64_t imm);
+
 template <typename Fn>
 inline void EmitWithFpcrMode(A64Emitter& e, FPCRMode mode, Fn&& emit_op) {
   // Enter the requested FPCR mode using tracked lazy switching.  If the
@@ -90,35 +94,8 @@ inline bool IsMovi64Imm(uint64_t value) {
   return true;
 }
 
-// True iff `imm` is encodable as an AArch64 logical immediate (AND/ORR/EOR
-// immediate forms) for the given register size (32 or 64). A logical
-// immediate is a power-of-two-sized element (2..64 bits) containing a single
-// circular run of ones, replicated to fill the register. All-zeros and
-// all-ones are not encodable.
 inline bool IsValidLogicalImm(uint64_t imm, unsigned reg_size) {
-  if (reg_size == 32) {
-    imm &= 0xFFFFFFFFull;
-    imm |= imm << 32;
-  }
-  if (imm == 0 || imm == ~0ull) {
-    return false;
-  }
-  // Find the smallest power-of-two period of the pattern.
-  unsigned size = 64;
-  do {
-    const unsigned half = size / 2;
-    const uint64_t mask = (1ull << half) - 1;
-    if ((imm & mask) != ((imm >> half) & mask)) {
-      break;
-    }
-    size = half;
-  } while (size > 2);
-  // The element must be a single circular run of ones: exactly two 0<->1
-  // transitions when traversed circularly.
-  const uint64_t elem_mask = (size == 64) ? ~0ull : ((1ull << size) - 1);
-  const uint64_t elem = imm & elem_mask;
-  const uint64_t rot1 = ((elem >> 1) | (elem << (size - 1))) & elem_mask;
-  return xe::bit_count(elem ^ rot1) == 2;
+  return A64Emitter::EncodeLogicalImm(imm, reg_size) >= 0;
 }
 
 // Try to see if the provided double value can be compressed into an 8-bit value
@@ -301,14 +278,13 @@ inline bool NeedsPhysicalRemap() {
   return xe::memory::allocation_granularity() > 0x1000;
 }
 
-// w0 = src, plus 0x1000 when src >= 0xE0000000. The bound is not an
-// immediate operand, so it lives in w7 (A64Emitter::ReloadPhysicalRemapBound).
+// w0 = src, plus 0x1000 when src >= 0xE0000000.
 inline void ApplyPhysicalRemapW0(A64Emitter& e,
                                  const Xbyak_aarch64::WReg& src) {
-  using namespace Xbyak_aarch64;
-  e.cmp(src, e.w7);
-  e.add(e.w17, src, 1, 12);  // + 0x1000 via LSL #12
-  e.csel(e.w0, e.w17, src, HS);
+  if (src.getIdx() != e.w0.getIdx()) {
+    e.mov(e.w0, src);
+  }
+  e.EmitPhysicalRemapW0();
 }
 
 // Compute a guest memory address, returning the XReg for [x21, xN] addressing.
@@ -448,6 +424,17 @@ inline void ComputeGuestHostAddress(A64Emitter& e, const XReg& dst,
     EmitGuestTlbLookup(e, address, is_write,
                        GuestTlbCrossSize(guest, mask, size));
     e.add(dst, e.x16, address, Xbyak_aarch64::UXTW);
+    return;
+  }
+  if (!guest.is_constant && NeedsPhysicalRemap()) {
+    // Games copy to and from 0xE0000000 up with the instructions that need
+    // this, so select the address instead of branching.
+    uint32_t mask;
+    const WReg address = GuestAddressW(e, guest, &mask);
+    e.cmp(address, e.w7);
+    e.add(e.w17, address, 1, 12);
+    e.csel(e.w0, e.w17, address, Xbyak_aarch64::HS);
+    e.add(dst, e.GetMembaseReg(), e.x0);
     return;
   }
   e.add(dst, e.GetMembaseReg(), ComputeMemoryAddress(e, guest));

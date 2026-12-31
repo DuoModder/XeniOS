@@ -19,6 +19,8 @@ namespace hir {
 enum CallFlags {
   CALL_TAIL = (1 << 1),
   CALL_POSSIBLE_RETURN = (1 << 2),
+  // Host code that runs no guest code on this thread and leaves the FPRs alone.
+  CALL_LEAF = (1 << 3),
 };
 
 enum BranchFlags {
@@ -42,6 +44,9 @@ enum RoundMode {
 
 enum LoadStoreFlags {
   LOAD_STORE_BYTE_SWAP = 1 << 0,
+  // The address may well be a device's. A backend can test for that instead of
+  // letting the access fault.
+  LOAD_STORE_LIKELY_MMIO = 1 << 1,
 };
 
 // Backend-neutral form of the host FP exception status, as produced by
@@ -231,6 +236,7 @@ enum Opcode {
   OPCODE_STORE_LOCAL,
   OPCODE_LOAD_CONTEXT,
   OPCODE_STORE_CONTEXT,
+  OPCODE_STORE_CONDITION,  // of a CR field, only made by the A64 backend
   OPCODE_CONTEXT_BARRIER,
   OPCODE_LOAD_MMIO,
   OPCODE_STORE_MMIO,
